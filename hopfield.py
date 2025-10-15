@@ -222,7 +222,7 @@ def print_with_displacement_guess(
         idx = classify_by_correlation(v, P)
         dx, dy = meta[idx]["dx"], meta[idx]["dy"]
         print(f"{label}  (nearest pattern: idx={idx}, dx={dx}, dy={dy})")
-        print_patterns(v.reshape(-1, 1), {0: {"dx": dx, "dy": dy}})
+        print_patterns(v.reshape(-1, 1), {0: {"dx": dx, "dy": dy}}, show_header=False)
     else:
         # Print without classification info, use no header
         print(f"{label}")
@@ -267,4 +267,4 @@ if __name__ == "__main__":
     print(f"Energy at start: {E_trace[0]:.3f}  ->  final: {E_trace[-1]:.3f}  (len={len(E_trace)})")
     print(f"Recovered as pattern index: {best_idx}  (dx={dx}, dy={dy})")
     print_with_displacement_guess(x0, P, meta, "-- Corrupted input --",show_guess=False)
-    print_with_displacement_guess(x_rec, P, meta, "-- Recovered output --", show_guess=False)
+    print_with_displacement_guess(x_rec, P, meta, "-- Recovered output --", show_guess=True)
