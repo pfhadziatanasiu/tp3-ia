@@ -149,7 +149,7 @@ def build_circles_dataset() -> Tuple[np.ndarray, Dict[int, Dict]]:
         mask = circle_mask_10x10(cx, cy, base_radius)
         vec = to_pm1(mask)
         patterns.append(vec)
-        meta[idx] = {"dx": dx, "dy": -dy, "mask": mask}
+        meta[idx] = {"dx": dx, "dy": -dy, "mask": mask, "cx": cx, "cy": cy}
         idx += 1
 
     P = np.stack(patterns, axis=1)  # (100, q)
@@ -194,7 +194,7 @@ def print_patterns(
     """
     for idx in range(P.shape[1]):
         if show_header:
-            print(f"Pattern {idx}: dx={meta[idx]['dx']}, dy={meta[idx]['dy']}")
+            print(f"Pattern {idx}: cx={meta[idx]['cx']}, cy={meta[idx]['cy']}, dx={meta[idx]['dx']}, dy={meta[idx]['dy']}")
         print('#' * 12)
         g = P[:, idx].reshape(10, 10)
         for row in g:
@@ -221,12 +221,75 @@ def print_with_displacement_guess(
     if show_guess:
         idx = classify_by_correlation(v, P)
         dx, dy = meta[idx]["dx"], meta[idx]["dy"]
-        print(f"{label}  (nearest pattern: idx={idx}, dx={dx}, dy={dy})")
+        cx, cy = meta[idx]["cx"], meta[idx]["cy"]
+
+        print(f"{label}  (nearest pattern: idx={idx}, dx={dx}, dy={dy}), center=({cx}, {cy}) ")
         print_patterns(v.reshape(-1, 1), {0: {"dx": dx, "dy": dy}}, show_header=False)
     else:
         # Print without classification info, use no header
         print(f"{label}")
         print_patterns(v.reshape(-1, 1), {0: {"dx": 0, "dy": 0}}, show_header=False)
+
+def run_recovery_suite(
+    W: np.ndarray,
+    P: np.ndarray,
+    meta: Dict[int, Dict],
+    indices: List[int],
+    defect_ratio: float = 0.15,
+    noise_ratio: float = 0.15,
+    max_iters: int = 300,
+    rng_seed: int = 7,
+    reveal_corrupted: bool = False
+) -> None:
+    """
+    For each target index in `indices`:
+      - corrupt the stored pattern with given defect/noise ratios,
+      - run Hopfield recall,
+      - print a compact summary,
+      - print the corrupted figure (optionally hiding the guess),
+      - print the recovered figure with the detected displacement.
+
+    Args:
+        W: weight matrix (n x n)
+        P: patterns matrix (n x q), entries in {+1, -1}
+        meta: per-pattern metadata with keys 'dx', 'dy', 'mask', 'cx', 'cy'
+        indices: list of target pattern indices to corrupt and recover
+        defect_ratio: fraction of figure pixels to flip (defects)
+        noise_ratio: fraction of background pixels to flip (noise)
+        max_iters: max iterations for recall
+        rng_seed: base seed for reproducibility
+        reveal_corrupted: if True, also prints guessed (dx, dy) for corrupted input
+    """
+    for target_idx in indices:
+        # Build corrupted input from the chosen ground-truth pattern
+        x_true = P[:, target_idx]
+        fig_mask = meta[target_idx]["mask"]
+        rng_local = np.random.default_rng(rng_seed + int(target_idx))  # deterministic per target
+        x_corrupted = add_defects_and_noise(
+            x_true, fig_mask, defect_ratio=defect_ratio, noise_ratio=noise_ratio, rng=rng_local
+        )
+
+        # Recall
+        x_rec, E_trace = hopfield_recall(W, x_corrupted, max_iters=max_iters, shuffle_each_iter=True)
+
+        # Classification of the recovered state
+        best_idx = classify_by_correlation(x_rec, P)
+        dx, dy = meta[best_idx]["dx"], meta[best_idx]["dy"]
+        cx, cy = meta[best_idx]["cx"], meta[best_idx]["cy"]
+
+        # Ground-truth info (for context)
+        g_dx, g_dy = meta[target_idx]["dx"], meta[target_idx]["dy"]
+        g_cx, g_cy = meta[target_idx]["cx"], meta[target_idx]["cy"]
+
+        # Summary
+        print("\n============================================================")
+        print(f"Experiment target index: {target_idx}  (ground-truth dx={g_dx}, dy={g_dy}, center=({g_cx}, {g_cy}))")
+        print(f"Recovered in {len(E_trace)-1} iterations")
+        print(f"Recovered as pattern index: {best_idx}  (dx={dx}, dy={dy}, center=({cx}, {cy}))")
+
+        # Visuals (consistent style)
+        print_with_displacement_guess(x_corrupted, P, meta, "-- Corrupted input --", show_guess=reveal_corrupted)
+        print_with_displacement_guess(x_rec, P, meta, "-- Recovered output --", show_guess=True)        
 
 # ----------------------------
 # Demo pipeline
@@ -243,28 +306,16 @@ if __name__ == "__main__":
     # 2) Train Hopfield via pseudoinverse
     W = train_pseudoinverse(P)
 
-    # 3) Choose a stored pattern and corrupt it (defects + noise)
-    target_idx = 5  # pick one displaced circle (e.g., dx=+1, dy=+1)
-    x_true = P[:, target_idx]
-    fig_mask = meta[target_idx]["mask"]
-    x_corrupted = add_defects_and_noise(
-        x_true, fig_mask, defect_ratio=0.25, noise_ratio=0.15, rng=rng
-    )
-
-    # 4) Recall
-    x0 = x_corrupted.copy()
-    x_rec, E_trace = hopfield_recall(W, x0, max_iters=300, shuffle_each_iter=True)
-
-    # 5) Pick closest stored pattern and report displacement
-    best_idx = classify_by_correlation(x_rec, P)
-    dx, dy = meta[best_idx]["dx"], meta[best_idx]["dy"]
-
-    # 6) Pretty-print small summary
-
     print("=== Hopfield (pseudoinverse) on 10x10 circles ===")
     print(f"Stored patterns: {P.shape[1]}  |  Units: {P.shape[0]}")
-    print(f"Chosen ground-truth pattern index: {target_idx}  (dx={meta[target_idx]['dx']}, dy={meta[target_idx]['dy']})")
-    print(f"Energy at start: {E_trace[0]:.3f}  ->  final: {E_trace[-1]:.3f}  (len={len(E_trace)})")
-    print(f"Recovered as pattern index: {best_idx}  (dx={dx}, dy={dy})")
-    print_with_displacement_guess(x0, P, meta, "-- Corrupted input --",show_guess=False)
-    print_with_displacement_guess(x_rec, P, meta, "-- Recovered output --", show_guess=True)
+
+    # 3) Run experiments on multiple indices (example: [0, 5, 8])
+    run_recovery_suite(
+        W, P, meta,
+        indices=[0, 5, 8],
+        defect_ratio=0.15,
+        noise_ratio=0.15,
+        max_iters=300,
+        rng_seed=7,
+        reveal_corrupted=False
+    )
